@@ -11,9 +11,8 @@ import {
 } from "./engine.js";
 import { generateNarration } from "./ai.js";
 
-const STORAGE_KEY = "botc_single_laptop_v1";
+const STORAGE_KEY = "botc_single_laptop_v2";
 
-// Visual icons for roles
 const ROLE_ICONS = {
   washerwoman: "🧺", librarian: "📚", investigator: "🔍", chef: "👨‍🍳",
   empath: "💞", fortuneteller: "🔮", undertaker: "⚰️", monk: "🛡️",
@@ -35,11 +34,16 @@ const ROLE_ICONS = {
 };
 
 let state = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+let setupStep = "EDITION"; // "EDITION" | "PLAYERS"
 let draftNames = ["Alice", "Ben", "Chloe", "David", "Elena", "Finn"];
 let selectedEditionId = "tb";
-let nightQueue = state ? getNightQueue(state) : [];
+
+let nightQueue = [];
 let nightIndex = 0;
-let nightStep = "CURTAIN"; // "CURTAIN" (name only) | "ACTIVE" (role + table)
+let nightStep = "CURTAIN"; // "CURTAIN" | "ACTIVE"
+let pickedIds = [];        // Tracks players clicked on the round table for active choice
+let actionResultText = ""; // Shown after player checks their pair / info
+
 let lastNarration = "";
 let timerSeconds = 120;
 let timerInterval = null;
@@ -65,7 +69,73 @@ function formatTime(sec) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-function mountRoundTable(container, seatList, { title, hint, highlightId = null, onSwap = null }) {
+function shuffle(arr) {
+  return [...arr].sort(() => Math.random() - 0.5);
+}
+
+function pick(arr) {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+/**
+ * Resolves a player-chosen pair for Washerwoman, Librarian, or Investigator.
+ * Returns TRUE info if healthy/sober, or FALSE info if Drunk/poisoned.
+ */
+function resolvePairCheck(player, idA, idB) {
+  const ROLES = getEditionRoles(state);
+  const a = state.players.find(p => p.id === idA);
+  const b = state.players.find(p => p.id === idB);
+  const role = player.perceivedRole;
+  const impaired = player.trueRole === "drunk" || player.isPoisoned;
+
+  const targetType =
+    role === "washerwoman" ? "townsfolk" :
+    role === "librarian" ? "outsider" :
+    "minion";
+
+  const matches = [a, b].filter(p => ROLES[p.trueRole]?.type === targetType);
+
+  if (!impaired) {
+    if (matches.length > 0) {
+      const chosen = pick(matches);
+      return `One of <strong>${a.name}</strong> or <strong>${b.name}</strong> is the <strong>${ROLES[chosen.trueRole].name}</strong>.`;
+    }
+    return `Neither <strong>${a.name}</strong> nor <strong>${b.name}</strong> is a ${targetType}.`;
+  }
+
+  // Drunk or Poisoned: return believable WRONG info
+  const pool = Object.keys(ROLES).filter(k => ROLES[k].type === targetType);
+  if (matches.length === 0) {
+    const fakeRole = pick(pool);
+    return `One of <strong>${a.name}</strong> or <strong>${b.name}</strong> is the <strong>${ROLES[fakeRole].name}</strong>.`;
+  }
+  const notInPair = pool.filter(k => !matches.some(m => m.trueRole === k));
+  const fakeRole = notInPair.length ? pick(notInPair) : pick(pool);
+  return Math.random() < 0.5
+    ? `Neither <strong>${a.name}</strong> nor <strong>${b.name}</strong> is a ${targetType}.`
+    : `One of <strong>${a.name}</strong> or <strong>${b.name}</strong> is the <strong>${ROLES[fakeRole].name}</strong>.`;
+}
+
+function buildNightQueue() {
+  if (state.phase === "NIGHT_1") {
+    // On Night 1, EVERY player comes up to see their role at minimum
+    return [...state.players];
+  }
+  return getNightQueue(state);
+}
+
+if (state) {
+  nightQueue = buildNightQueue();
+}
+
+function mountRoundTable(container, seatList, {
+  title,
+  hint,
+  highlightId = null,
+  picked = [],
+  onSwap = null,
+  onSelect = null
+}) {
   const count = seatList.length;
   const radiusPct = 39;
 
@@ -81,8 +151,10 @@ function mountRoundTable(container, seatList, { title, hint, highlightId = null,
         const top = 50 + radiusPct * Math.sin(angle);
         const isDead = p.isAlive === false;
         const isYou = highlightId !== null && p.id === highlightId;
+        const isPicked = picked.includes(p.id);
+        const modeClass = onSelect ? "selectable" : (onSwap ? "" : "readonly");
         return `
-          <div class="seat-node ${isDead ? "dead" : ""} ${isYou ? "is-you" : ""} ${onSwap ? "" : "readonly"}" data-index="${i}" style="left:${left}%; top:${top}%;">
+          <div class="seat-node ${isDead ? "dead" : ""} ${isYou ? "is-you" : ""} ${isPicked ? "picked" : ""} ${modeClass}" data-index="${i}" data-id="${p.id}" style="left:${left}%; top:${top}%;">
             <div class="seat-avatar">
               ${isDead ? "👻" : initials(p.name)}
               <span class="seat-number">${i + 1}</span>
@@ -94,10 +166,20 @@ function mountRoundTable(container, seatList, { title, hint, highlightId = null,
     </div>
   `;
 
-  if (!onSwap || count < 2) return;
-
   const stage = container.querySelector("#tableStage");
   const nodes = Array.from(stage.querySelectorAll(".seat-node"));
+
+  if (onSelect) {
+    nodes.forEach((node) => {
+      node.addEventListener("click", () => {
+        onSelect(Number(node.dataset.id));
+      });
+    });
+    return;
+  }
+
+  if (!onSwap || count < 2) return;
+
   let draggingNode = null;
   let dragIndex = -1;
   let dropTargetIndex = -1;
@@ -171,33 +253,69 @@ function render() {
 }
 
 /* =========================================================
-   SETUP SCREEN
+   TWO-STEP SETUP: 1) Choose Edition  ->  2) Players & Table
    ========================================================= */
 function renderSetup() {
   phaseBadge.textContent = "Setup";
+
+  if (setupStep === "EDITION") {
+    app.innerHTML = `
+      <div class="card">
+        <div class="setup-step-bar">
+          <span class="step-pill active">1. Choose Edition</span>
+          <span class="step-pill">2. Players & Seating</span>
+        </div>
+        <h2>Choose a Blood on the Clocktower Edition</h2>
+        <p class="player-meta" style="margin-bottom:18px;">Pick which script you want to play tonight, then you'll set up your players and seating chart.</p>
+
+        <div class="grid-2" style="margin-bottom:22px;">
+          ${Object.values(EDITIONS).map(ed => `
+            <button
+              class="player-tile edition-card ${selectedEditionId === ed.id ? "selected" : ""}"
+              data-edition="${ed.id}"
+              style="text-align:left; cursor:pointer; background:var(--surface-2); color:var(--text); padding:18px;"
+            >
+              <div style="display:flex; justify-content:space-between; align-items:center; width:100%; margin-bottom:6px;">
+                <span class="player-name" style="font-size:1.15rem;">${ed.name}</span>
+                <span class="role-tag ${ed.id === "tb" ? "good" : "evil"}">${ed.difficulty}</span>
+              </div>
+              <div class="player-meta" style="line-height:1.45;">${ed.summary}</div>
+            </button>
+          `).join("")}
+        </div>
+
+        <div class="btn-row" style="justify-content:flex-end;">
+          <button id="nextToPlayersBtn" class="btn btn-primary btn-lg">
+            Next: Set Up Players (${EDITIONS[selectedEditionId].name}) →
+          </button>
+        </div>
+      </div>
+    `;
+
+    document.querySelectorAll(".edition-card").forEach((btn) => {
+      btn.onclick = () => {
+        selectedEditionId = btn.dataset.edition;
+        renderSetup();
+      };
+    });
+
+    document.getElementById("nextToPlayersBtn").onclick = () => {
+      setupStep = "PLAYERS";
+      renderSetup();
+    };
+    return;
+  }
+
+  // Step 2: Players & Seating Chart
   app.innerHTML = `
     <div class="card">
-      <h2>New Game Setup</h2>
-      <p class="player-meta">Choose an edition, set your player count, name each player, and drag avatars around the table to match where everyone is sitting.</p>
-
-      <h3 style="margin:16px 0 10px;">1. Choose an Edition</h3>
-      <div class="grid-2" style="margin-bottom:20px;">
-        ${Object.values(EDITIONS).map(ed => `
-          <button
-            class="player-tile edition-card ${selectedEditionId === ed.id ? "selected" : ""}"
-            data-edition="${ed.id}"
-            style="text-align:left; cursor:pointer; background:var(--surface-2); color:var(--text);"
-          >
-            <div style="display:flex; justify-content:space-between; align-items:center; width:100%;">
-              <span class="player-name">${ed.name}</span>
-              <span class="role-tag ${ed.id === "tb" ? "good" : "evil"}">${ed.difficulty}</span>
-            </div>
-            <div class="player-meta">${ed.summary}</div>
-          </button>
-        `).join("")}
+      <div class="setup-step-bar">
+        <span class="step-pill">1. ${EDITIONS[selectedEditionId].name}</span>
+        <span class="step-pill active">2. Players & Seating</span>
       </div>
+      <h2>Arrange Players & Seating Chart</h2>
+      <p class="player-meta">Set your player count, name each seat, and drag avatars around the table to match where everyone is sitting.</p>
 
-      <h3 style="margin-bottom:10px;">2. Players & Seating</h3>
       <div class="count-control">
         <label for="playerCount" style="color:var(--muted); font-size:0.9rem;">Players</label>
         <input id="playerCount" type="range" min="5" max="15" value="${draftNames.length}" />
@@ -215,18 +333,12 @@ function renderSetup() {
 
       <div id="setupTableMount" style="margin-top:20px;"></div>
 
-      <div class="btn-row" style="justify-content:center;">
+      <div class="btn-row" style="justify-content:space-between;">
+        <button id="backToEditionBtn" class="btn btn-ghost">← Change Edition</button>
         <button id="startBtn" class="btn btn-primary btn-lg">Start ${EDITIONS[selectedEditionId].name}</button>
       </div>
     </div>
   `;
-
-  document.querySelectorAll(".edition-card").forEach((btn) => {
-    btn.onclick = () => {
-      selectedEditionId = btn.dataset.edition;
-      renderSetup();
-    };
-  });
 
   const renderSetupTable = () => {
     const seats = draftNames.map((name, i) => ({ id: i, name: name.trim() || `Player ${i + 1}`, isAlive: true }));
@@ -241,6 +353,11 @@ function renderSetup() {
   };
 
   renderSetupTable();
+
+  document.getElementById("backToEditionBtn").onclick = () => {
+    setupStep = "EDITION";
+    renderSetup();
+  };
 
   document.getElementById("playerCount").oninput = (e) => {
     const target = Number(e.target.value);
@@ -261,16 +378,18 @@ function renderSetup() {
     const cleaned = draftNames.map((n, i) => n.trim() || `Player ${i + 1}`);
     const mode = localStorage.getItem("botc_mode") || "CODED";
     state = createGame(cleaned, mode, selectedEditionId);
-    nightQueue = getNightQueue(state);
+    nightQueue = buildNightQueue();
     nightIndex = 0;
     nightStep = "CURTAIN";
+    pickedIds = [];
+    actionResultText = "";
     save();
     render();
   };
 }
 
 /* =========================================================
-   NIGHT PHASE (Single Laptop — Name Curtain -> Role + Table)
+   NIGHT PHASE (Every player gets called up on Night 1)
    ========================================================= */
 function renderNight() {
   if (nightIndex >= nightQueue.length) {
@@ -287,7 +406,6 @@ function renderNight() {
   const roleInfo = ROLES[player.perceivedRole];
   const roleIcon = ROLE_ICONS[player.perceivedRole] || "❓";
 
-  // Step 1: TV / Privacy Curtain (ONLY shows the player's name)
   if (nightStep === "CURTAIN") {
     app.innerHTML = `
       <div class="curtain">
@@ -303,54 +421,89 @@ function renderNight() {
     `;
     document.getElementById("revealBtn").onclick = () => {
       nightStep = "ACTIVE";
+      pickedIds = [];
+      actionResultText = "";
       renderNight();
     };
     return;
   }
 
-  // Step 2: Role + Ability immediately shown alongside the live seating chart
-  const others = state.players.filter(p => p.id !== player.id);
-  let actionHtml = "";
+  const role = player.perceivedRole;
+  const isPairRole = ["washerwoman", "librarian", "investigator", "fortuneteller"].includes(role);
+  const isSingleTargetRole = ["poisoner", "monk", "imp", "butler"].includes(role);
+  const isAutoInfoRole = ["chef", "empath", "undertaker", "spy"].includes(role);
 
-  if (["washerwoman", "librarian", "investigator", "chef", "empath", "undertaker", "spy"].includes(player.perceivedRole)) {
-    actionHtml = `<div class="narrator-box">${getStartingInfo(state, player)}</div>`;
-  } else if (player.perceivedRole === "poisoner") {
-    actionHtml = `
+  let controlsHtml = "";
+  let tableHint = `You are ★ ${player.name}`;
+  let onSelectHandler = null;
+
+  if (isPairRole) {
+    tableHint = pickedIds.length < 2
+      ? `Click ${2 - pickedIds.length} player(s) on the table`
+      : "2 players selected — click Check";
+
+    onSelectHandler = (id) => {
+      if (actionResultText) return; // Lock after checking
+      if (role !== "fortuneteller" && id === player.id) return;
+      if (pickedIds.includes(id)) {
+        pickedIds = pickedIds.filter(x => x !== id);
+      } else if (pickedIds.length < 2) {
+        pickedIds.push(id);
+      } else {
+        pickedIds = [pickedIds[1], id];
+      }
+      renderNight();
+    };
+
+    const pickedNames = pickedIds.map(id => state.players.find(p => p.id === id)?.name);
+    controlsHtml = `
       <div class="field">
-        <label>Choose a player to poison tonight & tomorrow:</label>
-        <select id="actionTarget">${others.map(p => `<option value="${p.id}">${p.name} (Seat ${p.seat + 1})</option>`).join("")}</select>
-      </div>`;
-  } else if (player.perceivedRole === "monk") {
-    actionHtml = `
-      <div class="field">
-        <label>Choose a player to protect from the Demon:</label>
-        <select id="actionTarget">${others.filter(p => p.isAlive).map(p => `<option value="${p.id}">${p.name} (Seat ${p.seat + 1})</option>`).join("")}</select>
-      </div>`;
-  } else if (player.perceivedRole === "fortuneteller") {
-    actionHtml = `
-      <div class="grid-2">
-        <div class="field"><label>First player:</label><select id="ftA">${state.players.map(p => `<option value="${p.id}">${p.name}</option>`).join("")}</select></div>
-        <div class="field"><label>Second player:</label><select id="ftB">${state.players.map((p, i) => `<option value="${p.id}" ${i === 1 ? "selected" : ""}>${p.name}</option>`).join("")}</select></div>
+        <label>Click <strong>2 players</strong> on the table map to inspect:</label>
+        <div class="player-meta">${pickedNames.length ? pickedNames.join(" &amp; ") : "None selected yet"}</div>
       </div>
-      <div id="ftResult"></div>
-      <button id="ftCheckBtn" class="btn btn-gold" style="width:100%; margin-bottom:10px;">Check Fortune</button>`;
-  } else if (player.perceivedRole === "imp") {
-    actionHtml = `
+      ${actionResultText ? `<div class="narrator-box">${actionResultText}</div>` : `
+        <button id="checkPairBtn" class="btn btn-gold" style="width:100%;" ${pickedIds.length < 2 ? "disabled" : ""}>
+          Check Selected Pair
+        </button>
+      `}
+    `;
+  } else if (isSingleTargetRole) {
+    tableHint = pickedIds.length === 1
+      ? `Selected: ${state.players.find(p => p.id === pickedIds[0])?.name}`
+      : "Click 1 player on the table";
+
+    onSelectHandler = (id) => {
+      if (role !== "imp" && id === player.id) return;
+      pickedIds = [id];
+      renderNight();
+    };
+
+    const pickedName = pickedIds.length ? state.players.find(p => p.id === pickedIds[0])?.name : "None selected yet";
+    const actionLabel =
+      role === "poisoner" ? "Player to poison tonight & tomorrow:" :
+      role === "monk" ? "Player to protect from the Demon:" :
+      role === "imp" ? "Player to kill tonight:" :
+      "Your master for tomorrow:";
+
+    controlsHtml = `
       <div class="field">
-        <label>Choose a player to kill tonight:</label>
-        <select id="actionTarget">${state.players.filter(p => p.isAlive).map(p => `<option value="${p.id}">${p.name} (Seat ${p.seat + 1})</option>`).join("")}</select>
-      </div>`;
-  } else if (player.perceivedRole === "butler") {
-    actionHtml = `
-      <div class="field">
-        <label>Choose your master for tomorrow:</label>
-        <select id="actionTarget">${others.filter(p => p.isAlive).map(p => `<option value="${p.id}">${p.name} (Seat ${p.seat + 1})</option>`).join("")}</select>
-      </div>`;
+        <label>${actionLabel}</label>
+        <div class="narrator-box" style="margin:4px 0;"><strong>${pickedName}</strong> — click a seat on the map to choose</div>
+      </div>
+    `;
+  } else if (isAutoInfoRole) {
+    controlsHtml = `<div class="narrator-box">${getStartingInfo(state, player)}</div>`;
+  } else {
+    controlsHtml = `<div class="narrator-box">No night choice needed tonight. Memorize your role and keep it secret!</div>`;
   }
 
   const nextPrompt = nextPlayer
     ? `Next: Tap <strong>${nextPlayer.name}</strong>, then go sit down &amp; close your eyes.`
     : `You are the last player! Click below, then go sit down &amp; wake the town.`;
+
+  const needsActionBeforeDone =
+    (isPairRole && !actionResultText) ||
+    (isSingleTargetRole && pickedIds.length === 0);
 
   app.innerHTML = `
     <div class="split-layout">
@@ -364,18 +517,18 @@ function renderNight() {
           </div>
         </div>
         <p class="player-meta" style="font-size:0.95rem; line-height:1.5;">${roleInfo.desc}</p>
-        ${actionHtml}
+        ${controlsHtml}
         <div class="narrator-box" style="margin-top:16px;">${nextPrompt}</div>
         <div class="btn-row">
-          <button id="doneNightBtn" class="btn btn-primary btn-lg" style="width:100%;">
+          <button id="doneNightBtn" class="btn btn-primary btn-lg" style="width:100%;" ${needsActionBeforeDone ? "disabled" : ""}>
             ${nextPlayer ? `Hide Role & Call ${nextPlayer.name}` : "Finish Night & Start Day"}
           </button>
         </div>
       </div>
 
       <div class="card">
-        <h3 style="margin-bottom:4px;">Seating Chart Reference</h3>
-        <p class="player-meta" style="margin-top:0;">Your seat is highlighted with a gold star (★).</p>
+        <h3 style="margin-bottom:4px;">Seating Chart</h3>
+        <p class="player-meta" style="margin-top:0;">Your seat is marked with ★. Click seats directly when choosing targets.</p>
         <div id="nightTableMount"></div>
       </div>
     </div>
@@ -383,37 +536,47 @@ function renderNight() {
 
   mountRoundTable(document.getElementById("nightTableMount"), state.players, {
     title: "Table Map",
-    hint: `You are ★ ${player.name}`,
-    highlightId: player.id
+    hint: tableHint,
+    highlightId: player.id,
+    picked: pickedIds,
+    onSelect: onSelectHandler
   });
 
-  if (player.perceivedRole === "fortuneteller") {
-    document.getElementById("ftCheckBtn").onclick = () => {
-      const a = state.players.find(p => p.id === Number(document.getElementById("ftA").value));
-      const b = state.players.find(p => p.id === Number(document.getElementById("ftB").value));
-      document.getElementById("ftResult").innerHTML = `<div class="narrator-box">${resolveFortuneTeller(player, a, b)}</div>`;
+  const checkPairBtn = document.getElementById("checkPairBtn");
+  if (checkPairBtn) {
+    checkPairBtn.onclick = () => {
+      if (pickedIds.length < 2) return;
+      if (role === "fortuneteller") {
+        const a = state.players.find(p => p.id === pickedIds[0]);
+        const b = state.players.find(p => p.id === pickedIds[1]);
+        actionResultText = resolveFortuneTeller(player, a, b);
+      } else {
+        actionResultText = resolvePairCheck(player, pickedIds[0], pickedIds[1]);
+      }
+      renderNight();
     };
   }
 
   document.getElementById("doneNightBtn").onclick = async () => {
-    const sel = document.getElementById("actionTarget");
-    if (sel) {
-      const tid = Number(sel.value);
-      if (player.perceivedRole === "poisoner") {
+    if (isSingleTargetRole && pickedIds.length === 1) {
+      const tid = pickedIds[0];
+      if (role === "poisoner") {
         state.players.forEach(p => (p.isPoisoned = false));
         state.players.find(p => p.id === tid).isPoisoned = true;
-      } else if (player.perceivedRole === "monk") {
+      } else if (role === "monk") {
         state.players.forEach(p => (p.isProtected = false));
         state.players.find(p => p.id === tid).isProtected = true;
-      } else if (player.perceivedRole === "butler") {
+      } else if (role === "butler") {
         player.butlerMasterId = tid;
-      } else if (player.perceivedRole === "imp") {
+      } else if (role === "imp") {
         const msg = resolveImpKill(state, tid);
         lastNarration = (await generateNarration(state, msg)) || msg;
       }
     }
     nightIndex++;
     nightStep = "CURTAIN";
+    pickedIds = [];
+    actionResultText = "";
     checkEndConditions(state);
     save();
     render();
@@ -509,9 +672,11 @@ function renderDay() {
     if (!state.winner) {
       state.phase = "NIGHT_OTHER";
       state.players.forEach(p => (p.isProtected = false));
-      nightQueue = getNightQueue(state);
+      nightQueue = buildNightQueue();
       nightIndex = 0;
       nightStep = "CURTAIN";
+      pickedIds = [];
+      actionResultText = "";
     }
     save();
     render();
@@ -539,6 +704,7 @@ function renderGameOver() {
   `;
   document.getElementById("playAgainBtn").onclick = () => {
     state = null;
+    setupStep = "EDITION";
     localStorage.removeItem(STORAGE_KEY);
     render();
   };
@@ -566,6 +732,7 @@ document.getElementById("resetBtn").onclick = () => {
   if (confirm("Reset current game?")) {
     clearInterval(timerInterval);
     state = null;
+    setupStep = "EDITION";
     localStorage.removeItem(STORAGE_KEY);
     render();
   }
