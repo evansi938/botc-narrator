@@ -11,7 +11,7 @@ import {
 } from "./engine.js";
 import { generateNarration } from "./ai.js";
 
-const STORAGE_KEY = "botc_single_laptop_v2";
+const STORAGE_KEY = "botc_single_laptop_v3";
 
 const ROLE_ICONS = {
   washerwoman: "🧺", librarian: "📚", investigator: "🔍", chef: "👨‍🍳",
@@ -41,8 +41,8 @@ let selectedEditionId = "tb";
 let nightQueue = [];
 let nightIndex = 0;
 let nightStep = "CURTAIN"; // "CURTAIN" | "ACTIVE"
-let pickedIds = [];        // Tracks players clicked on the round table for active choice
-let actionResultText = ""; // Shown after player checks their pair / info
+let pickedIds = [];
+let actionResultText = "";
 
 let lastNarration = "";
 let timerSeconds = 120;
@@ -69,18 +69,10 @@ function formatTime(sec) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-function shuffle(arr) {
-  return [...arr].sort(() => Math.random() - 0.5);
-}
-
 function pick(arr) {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
-/**
- * Resolves a player-chosen pair for Washerwoman, Librarian, or Investigator.
- * Returns TRUE info if healthy/sober, or FALSE info if Drunk/poisoned.
- */
 function resolvePairCheck(player, idA, idB) {
   const ROLES = getEditionRoles(state);
   const a = state.players.find(p => p.id === idA);
@@ -103,7 +95,6 @@ function resolvePairCheck(player, idA, idB) {
     return `Neither <strong>${a.name}</strong> nor <strong>${b.name}</strong> is a ${targetType}.`;
   }
 
-  // Drunk or Poisoned: return believable WRONG info
   const pool = Object.keys(ROLES).filter(k => ROLES[k].type === targetType);
   if (matches.length === 0) {
     const fakeRole = pick(pool);
@@ -118,7 +109,6 @@ function resolvePairCheck(player, idA, idB) {
 
 function buildNightQueue() {
   if (state.phase === "NIGHT_1") {
-    // On Night 1, EVERY player comes up to see their role at minimum
     return [...state.players];
   }
   return getNightQueue(state);
@@ -141,6 +131,7 @@ function mountRoundTable(container, seatList, {
 
   container.innerHTML = `
     <div class="table-stage" id="tableStage">
+      <div class="table-ring"></div>
       <div class="round-table">
         <div class="table-title">${title}</div>
         <div class="table-hint">${hint}</div>
@@ -252,9 +243,6 @@ function render() {
   return renderNight();
 }
 
-/* =========================================================
-   TWO-STEP SETUP: 1) Choose Edition  ->  2) Players & Table
-   ========================================================= */
 function renderSetup() {
   phaseBadge.textContent = "Setup";
 
@@ -266,7 +254,7 @@ function renderSetup() {
           <span class="step-pill">2. Players & Seating</span>
         </div>
         <h2>Choose a Blood on the Clocktower Edition</h2>
-        <p class="player-meta" style="margin-bottom:18px;">Pick which script you want to play tonight, then you'll set up your players and seating chart.</p>
+        <p class="player-meta" style="margin-bottom:18px;">Pick which script you want to play tonight, then arrange your players and seating chart.</p>
 
         <div class="grid-2" style="margin-bottom:22px;">
           ${Object.values(EDITIONS).map(ed => `
@@ -306,7 +294,6 @@ function renderSetup() {
     return;
   }
 
-  // Step 2: Players & Seating Chart
   app.innerHTML = `
     <div class="card">
       <div class="setup-step-bar">
@@ -388,9 +375,6 @@ function renderSetup() {
   };
 }
 
-/* =========================================================
-   NIGHT PHASE (Every player gets called up on Night 1)
-   ========================================================= */
 function renderNight() {
   if (nightIndex >= nightQueue.length) {
     state.phase = "DAY";
@@ -405,11 +389,12 @@ function renderNight() {
   const ROLES = getEditionRoles(state);
   const roleInfo = ROLES[player.perceivedRole];
   const roleIcon = ROLE_ICONS[player.perceivedRole] || "❓";
+  const isN1 = state.phase === "NIGHT_1";
 
   if (nightStep === "CURTAIN") {
     app.innerHTML = `
       <div class="curtain">
-        <div class="curtain-eyebrow">${state.phase === "NIGHT_1" ? "Night 1" : `Night ${state.dayNumber}`}</div>
+        <div class="curtain-eyebrow">${isN1 ? "Night 1" : `Night ${state.dayNumber}`}</div>
         <h2 class="curtain-name">${player.name}</h2>
         <p class="curtain-sub">
           Come up to the laptop. Before clicking reveal, verify that <strong>everyone else has their eyes closed</strong>.
@@ -429,21 +414,39 @@ function renderNight() {
   }
 
   const role = player.perceivedRole;
+  // IMPORTANT: Imp does NOT kill on Night 1!
+  const impNightOne = role === "imp" && isN1;
   const isPairRole = ["washerwoman", "librarian", "investigator", "fortuneteller"].includes(role);
-  const isSingleTargetRole = ["poisoner", "monk", "imp", "butler"].includes(role);
+  const isSingleTargetRole = ["poisoner", "monk", "butler"].includes(role) || (role === "imp" && !isN1);
   const isAutoInfoRole = ["chef", "empath", "undertaker", "spy"].includes(role);
 
   let controlsHtml = "";
   let tableHint = `You are ★ ${player.name}`;
   let onSelectHandler = null;
+  let promotedBanner = "";
 
-  if (isPairRole) {
+  if (player.justBecameImp) {
+    promotedBanner = `
+      <div class="alert-banner">
+        <strong>You are now the Imp!</strong> The previous Imp killed themselves, so you inherited the Imp role and <strong>lost your old Minion ability</strong>.
+      </div>
+    `;
+  }
+
+  if (impNightOne) {
+    controlsHtml = `
+      <div class="action-callout">
+        <div class="action-callout-title">Night 1 — No Kill Tonight</div>
+        <p>The Imp <strong>does not kill on the first night</strong>. Use this turn to memorize your role. Starting Night 2, you will pick a player each night to kill (if you ever pick yourself, a living Minion loses their ability and becomes the new Imp).</p>
+      </div>
+    `;
+  } else if (isPairRole) {
     tableHint = pickedIds.length < 2
       ? `Click ${2 - pickedIds.length} player(s) on the table`
-      : "2 players selected — click Check";
+      : "2 selected — click Check";
 
     onSelectHandler = (id) => {
-      if (actionResultText) return; // Lock after checking
+      if (actionResultText) return;
       if (role !== "fortuneteller" && id === player.id) return;
       if (pickedIds.includes(id)) {
         pickedIds = pickedIds.filter(x => x !== id);
@@ -457,9 +460,15 @@ function renderNight() {
 
     const pickedNames = pickedIds.map(id => state.players.find(p => p.id === id)?.name);
     controlsHtml = `
+      <div class="action-callout">
+        <div class="action-callout-title">Your Action — Pick 2 Players</div>
+        <p>Click <strong>2 seats</strong> on the table map to the right, then press <strong>Check Selected Pair</strong>.</p>
+      </div>
       <div class="field">
-        <label>Click <strong>2 players</strong> on the table map to inspect:</label>
-        <div class="player-meta">${pickedNames.length ? pickedNames.join(" &amp; ") : "None selected yet"}</div>
+        <label>Selected:</label>
+        <div class="player-meta" style="font-size:0.95rem; color:var(--text);">
+          ${pickedNames.length ? pickedNames.join("  &  ") : "None selected yet"}
+        </div>
       </div>
       ${actionResultText ? `<div class="narrator-box">${actionResultText}</div>` : `
         <button id="checkPairBtn" class="btn btn-gold" style="width:100%;" ${pickedIds.length < 2 ? "disabled" : ""}>
@@ -469,7 +478,7 @@ function renderNight() {
     `;
   } else if (isSingleTargetRole) {
     tableHint = pickedIds.length === 1
-      ? `Selected: ${state.players.find(p => p.id === pickedIds[0])?.name}`
+      ? `Target: ${state.players.find(p => p.id === pickedIds[0])?.name}`
       : "Click 1 player on the table";
 
     onSelectHandler = (id) => {
@@ -479,22 +488,39 @@ function renderNight() {
     };
 
     const pickedName = pickedIds.length ? state.players.find(p => p.id === pickedIds[0])?.name : "None selected yet";
-    const actionLabel =
-      role === "poisoner" ? "Player to poison tonight & tomorrow:" :
-      role === "monk" ? "Player to protect from the Demon:" :
-      role === "imp" ? "Player to kill tonight:" :
-      "Your master for tomorrow:";
+    const actionTitle =
+      role === "poisoner" ? "Your Action — Choose Who to Poison" :
+      role === "monk" ? "Your Action — Choose Who to Protect" :
+      role === "imp" ? "Your Action — Choose Who to Kill" :
+      "Your Action — Choose Your Master";
+
+    const extraImpNote = role === "imp"
+      ? " (If you choose <strong>yourself</strong>, you die and a living Minion loses their ability to become the new Imp.)"
+      : "";
 
     controlsHtml = `
-      <div class="field">
-        <label>${actionLabel}</label>
-        <div class="narrator-box" style="margin:4px 0;"><strong>${pickedName}</strong> — click a seat on the map to choose</div>
+      <div class="action-callout">
+        <div class="action-callout-title">${actionTitle}</div>
+        <p>Click <strong>1 seat</strong> on the table map to the right.${extraImpNote}</p>
+      </div>
+      <div class="narrator-box" style="margin:6px 0;">
+        Selected target: <strong>${pickedName}</strong>
       </div>
     `;
   } else if (isAutoInfoRole) {
-    controlsHtml = `<div class="narrator-box">${getStartingInfo(state, player)}</div>`;
+    controlsHtml = `
+      <div class="action-callout">
+        <div class="action-callout-title">Your Information Tonight</div>
+        <p>${getStartingInfo(state, player)}</p>
+      </div>
+    `;
   } else {
-    controlsHtml = `<div class="narrator-box">No night choice needed tonight. Memorize your role and keep it secret!</div>`;
+    controlsHtml = `
+      <div class="action-callout">
+        <div class="action-callout-title">No Choice Needed Tonight</div>
+        <p>Memorize your role and keep it secret. You're all set to pass the turn.</p>
+      </div>
+    `;
   }
 
   const nextPrompt = nextPlayer
@@ -508,6 +534,7 @@ function renderNight() {
   app.innerHTML = `
     <div class="split-layout">
       <div class="card">
+        ${promotedBanner}
         <div class="role-hero ${roleInfo.team}">
           <div class="role-icon-circle">${roleIcon}</div>
           <div>
@@ -516,7 +543,7 @@ function renderNight() {
             <div class="player-meta">${player.name} — Seat ${player.seat + 1}</div>
           </div>
         </div>
-        <p class="player-meta" style="font-size:0.95rem; line-height:1.5;">${roleInfo.desc}</p>
+        <p class="player-meta" style="font-size:0.95rem; line-height:1.5; margin-top:0;">${roleInfo.desc}</p>
         ${controlsHtml}
         <div class="narrator-box" style="margin-top:16px;">${nextPrompt}</div>
         <div class="btn-row">
@@ -558,6 +585,7 @@ function renderNight() {
   }
 
   document.getElementById("doneNightBtn").onclick = async () => {
+    player.justBecameImp = false;
     if (isSingleTargetRole && pickedIds.length === 1) {
       const tid = pickedIds[0];
       if (role === "poisoner") {
@@ -568,8 +596,15 @@ function renderNight() {
         state.players.find(p => p.id === tid).isProtected = true;
       } else if (role === "butler") {
         player.butlerMasterId = tid;
-      } else if (role === "imp") {
+      } else if (role === "imp" && !isN1) {
+        const prevImps = state.players.filter(p => p.trueRole === "imp").map(p => p.id);
         const msg = resolveImpKill(state, tid);
+        // Flag any newly promoted Minion so they see a clear banner next night
+        state.players.forEach(p => {
+          if (p.isAlive && p.trueRole === "imp" && !prevImps.includes(p.id)) {
+            p.justBecameImp = true;
+          }
+        });
         lastNarration = (await generateNarration(state, msg)) || msg;
       }
     }
@@ -583,9 +618,6 @@ function renderNight() {
   };
 }
 
-/* =========================================================
-   DAY PHASE (Public TV View)
-   ========================================================= */
 function renderDay() {
   const alive = state.players.filter(p => p.isAlive);
   app.innerHTML = `
