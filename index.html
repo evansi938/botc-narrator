@@ -5,8 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Clocktower Narrator</title>
   <link rel="stylesheet" href="style.css" />
-  <!-- PeerJS for free browser-to-browser syncing on GitHub Pages -->
-  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -15,19 +13,19 @@
       <h1>Clocktower Narrator</h1>
     </div>
     <div class="header-actions">
-      <span id="phaseBadge" class="badge">Menu</span>
+      <span id="phaseBadge" class="badge">Setup</span>
       <button id="settingsBtn" class="btn btn-ghost">Settings</button>
-      <button id="resetBtn" class="btn btn-ghost">Reset</button>
+      <button id="resetBtn" class="btn btn-ghost">New Game</button>
     </div>
   </header>
 
   <main id="app" class="container"></main>
 
-  <!-- Settings Modal (API Key & Mode for Host) -->
+  <!-- Settings Modal (AI API Key & Mode) -->
   <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-header">
-        <h2>Host Narrator Settings</h2>
+        <h2>Narrator Settings</h2>
         <button id="closeSettingsBtn" class="btn btn-icon">&times;</button>
       </div>
       <div class="field">

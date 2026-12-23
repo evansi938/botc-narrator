@@ -11,34 +11,45 @@ import {
 } from "./engine.js";
 import { generateNarration } from "./ai.js";
 
-const PEER_PREFIX = "botc-tb-";
-const app = document.getElementById("app");
-const phaseBadge = document.getElementById("phaseBadge");
+const STORAGE_KEY = "botc_single_laptop_v1";
 
-let roleMode = null; // "HOST" | "PLAYER"
-let peer = null;
-let roomCode = "";
+// Visual icons for roles
+const ROLE_ICONS = {
+  washerwoman: "🧺", librarian: "📚", investigator: "🔍", chef: "👨‍🍳",
+  empath: "💞", fortuneteller: "🔮", undertaker: "⚰️", monk: "🛡️",
+  ravenkeeper: "🐦‍⬛", virgin: "👑", slayer: "🏹", soldier: "⚔️", mayor: "🏛️",
+  butler: "🤵", drunk: "🍺", recluse: "🏚️", saint: "😇",
+  poisoner: "☠️", spy: "👁️", scarletwoman: "💃", baron: "🎩", imp: "😈",
+  clockmaker: "🕰️", dreamer: "💭", snakecharmer: "🐍", mathematician: "📐",
+  flowergirl: "🌸", towncrier: "📣", oracle: "🌙", savant: "🧠",
+  seamstress: "🧵", philosopher: "🦉", artist: "🎨", juggler: "🤹", sage: "📜",
+  mutant: "🧬", sweetheart: "💌", barber: "💈", klutz: "🤦",
+  eviltwin: "🎭", witch: "🧹", cerenovus: "🌀", pithag: "🧪",
+  fanggu: "🧛", vigormortis: "🪦", nodashii: "☣️", vortox: "🌪️",
+  grandmother: "👵", sailor: "⚓", chambermaid: "🛎️", exorcist: "✝️",
+  innkeeper: "🍺", gambler: "🎲", gossip: "🗣️", courtier: "🍷",
+  professor: "🎓", minstrel: "🎸", tealady: "🍵", pacifist: "🕊️", fool: "🃏",
+  tinker: "🔧", moonchild: "🌒", goon: "🥊", lunatic: "😵‍💫",
+  godfather: "🕶️", devilsadvocate: "⚖️", assassin: "🗡️", mastermind: "♟️",
+  zombuul: "🧟", pukka: "🐍", shabaloth: "👹", po: "👻"
+};
+
+let state = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+let draftNames = ["Alice", "Ben", "Chloe", "David", "Elena", "Finn"];
 let selectedEditionId = "tb";
-
-// HOST state
-let lobbyPlayers = [];
-let connections = new Map();
-let state = null;
-let nightQueue = [];
+let nightQueue = state ? getNightQueue(state) : [];
 let nightIndex = 0;
+let nightStep = "CURTAIN"; // "CURTAIN" (name only) | "ACTIVE" (role + table)
 let lastNarration = "";
 let timerSeconds = 120;
 let timerInterval = null;
 let timerRunning = false;
 
-// PLAYER state
-let hostConn = null;
-let myName = "";
-let myView = { type: "WAITING", message: "Waiting for host to start..." };
+const app = document.getElementById("app");
+const phaseBadge = document.getElementById("phaseBadge");
 
-function randomCode() {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  return Array.from({ length: 4 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
+function save() {
+  if (state) localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
 }
 
 function initials(name) {
@@ -54,7 +65,7 @@ function formatTime(sec) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-function mountRoundTable(container, seatList, { title, hint, onSwap }) {
+function mountRoundTable(container, seatList, { title, hint, highlightId = null, onSwap = null }) {
   const count = seatList.length;
   const radiusPct = 39;
 
@@ -69,13 +80,14 @@ function mountRoundTable(container, seatList, { title, hint, onSwap }) {
         const left = 50 + radiusPct * Math.cos(angle);
         const top = 50 + radiusPct * Math.sin(angle);
         const isDead = p.isAlive === false;
+        const isYou = highlightId !== null && p.id === highlightId;
         return `
-          <div class="seat-node ${isDead ? "dead" : ""}" data-index="${i}" style="left:${left}%; top:${top}%;">
+          <div class="seat-node ${isDead ? "dead" : ""} ${isYou ? "is-you" : ""} ${onSwap ? "" : "readonly"}" data-index="${i}" style="left:${left}%; top:${top}%;">
             <div class="seat-avatar">
               ${isDead ? "👻" : initials(p.name)}
               <span class="seat-number">${i + 1}</span>
             </div>
-            <div class="seat-label" title="${p.name}">${p.name}</div>
+            <div class="seat-label" title="${p.name}">${isYou ? "★ " : ""}${p.name}</div>
           </div>
         `;
       }).join("")}
@@ -144,92 +156,32 @@ function mountRoundTable(container, seatList, { title, hint, onSwap }) {
   });
 }
 
-function renderMenu() {
-  phaseBadge.textContent = "Menu";
-  app.innerHTML = `
-    <div class="card" style="text-align:center; padding:38px 24px;">
-      <h2>Blood on the Clocktower</h2>
-      <p class="player-meta" style="max-width:480px; margin:0 auto 24px;">
-        Put the <strong>Host TV Display</strong> on your laptop connected to the TV, pick an edition, and have each player join from their own phone.
-      </p>
-      <div class="btn-row" style="justify-content:center;">
-        <button id="hostBtn" class="btn btn-primary">Host TV / Laptop</button>
-        <button id="joinBtn" class="btn btn-gold">Join on Phone</button>
-      </div>
-    </div>
-  `;
-  document.getElementById("hostBtn").onclick = startHost;
-  document.getElementById("joinBtn").onclick = renderJoinForm;
+function render() {
+  if (!state) return renderSetup();
+
+  phaseBadge.textContent =
+    state.winner ? `${state.winner} Wins` :
+    state.phase === "NIGHT_1" ? "Night 1" :
+    state.phase === "DAY" ? `Day ${state.dayNumber}` :
+    `Night ${state.dayNumber}`;
+
+  if (state.winner) return renderGameOver();
+  if (state.phase === "DAY") return renderDay();
+  return renderNight();
 }
 
-function startHost() {
-  roleMode = "HOST";
-  roomCode = randomCode();
-  lobbyPlayers = [];
-  connections.clear();
-  peer = new Peer(PEER_PREFIX + roomCode);
-
-  peer.on("open", () => renderHostLobby());
-  peer.on("connection", (conn) => {
-    conn.on("data", (msg) => handleHostMessage(conn, msg));
-    conn.on("close", () => {
-      connections.delete(conn.peer);
-      if (!state) {
-        lobbyPlayers = lobbyPlayers.filter(p => p.peerId !== conn.peer);
-        renderHostLobby();
-      }
-    });
-  });
-  peer.on("error", (err) => {
-    console.error(err);
-    alert("Connection error: " + err.type + ". Try clicking Reset.");
-  });
-}
-
-function handleHostMessage(conn, msg) {
-  if (msg.type === "JOIN") {
-    if (state) {
-      conn.send({ type: "ERROR", message: "Game already in progress." });
-      return;
-    }
-    connections.set(conn.peer, conn);
-    if (!lobbyPlayers.find(p => p.peerId === conn.peer)) {
-      lobbyPlayers.push({ peerId: conn.peer, name: msg.name.trim().slice(0, 18) || "Player" });
-    }
-    conn.send({ type: "JOINED", roomCode, name: msg.name });
-    renderHostLobby();
-  }
-
-  if (msg.type === "NIGHT_ACTION" && state) {
-    processNightAction(msg.playerId, msg.payload);
-  }
-}
-
-function sendToPlayer(peerId, payload) {
-  const conn = connections.get(peerId);
-  if (conn && conn.open) conn.send(payload);
-}
-
-function broadcast(payload) {
-  connections.forEach((conn) => {
-    if (conn.open) conn.send(payload);
-  });
-}
-
-function renderHostLobby() {
-  phaseBadge.textContent = `Room ${roomCode}`;
+/* =========================================================
+   SETUP SCREEN
+   ========================================================= */
+function renderSetup() {
+  phaseBadge.textContent = "Setup";
   app.innerHTML = `
     <div class="card">
-      <div class="room-banner">
-        <div>
-          <div class="player-meta">Have players open this site on their phones & enter code:</div>
-          <div class="room-code">${roomCode}</div>
-        </div>
-        <div class="player-meta"><span class="status-dot"></span>${lobbyPlayers.length} joined (need 5–15)</div>
-      </div>
+      <h2>New Game Setup</h2>
+      <p class="player-meta">Choose an edition, set your player count, name each player, and drag avatars around the table to match where everyone is sitting.</p>
 
-      <h3 style="margin-bottom:10px;">Choose an Edition</h3>
-      <div class="grid-2" style="margin-bottom:16px;">
+      <h3 style="margin:16px 0 10px;">1. Choose an Edition</h3>
+      <div class="grid-2" style="margin-bottom:20px;">
         ${Object.values(EDITIONS).map(ed => `
           <button
             class="player-tile edition-card ${selectedEditionId === ed.id ? "selected" : ""}"
@@ -245,12 +197,26 @@ function renderHostLobby() {
         `).join("")}
       </div>
 
-      <div id="lobbyTableMount"></div>
+      <h3 style="margin-bottom:10px;">2. Players & Seating</h3>
+      <div class="count-control">
+        <label for="playerCount" style="color:var(--muted); font-size:0.9rem;">Players</label>
+        <input id="playerCount" type="range" min="5" max="15" value="${draftNames.length}" />
+        <span id="countPill" class="count-pill">${draftNames.length} Players</span>
+      </div>
+
+      <div id="nameInputs" class="name-inputs-grid">
+        ${draftNames.map((name, i) => `
+          <div class="field" style="margin-bottom:0;">
+            <label for="seat-${i}">Seat ${i + 1}</label>
+            <input id="seat-${i}" type="text" data-seat="${i}" value="${name}" placeholder="Player ${i + 1}" />
+          </div>
+        `).join("")}
+      </div>
+
+      <div id="setupTableMount" style="margin-top:20px;"></div>
 
       <div class="btn-row" style="justify-content:center;">
-        <button id="startGameBtn" class="btn btn-primary" ${lobbyPlayers.length < 5 ? "disabled" : ""}>
-          Start ${EDITIONS[selectedEditionId].name} (${lobbyPlayers.length} Players)
-        </button>
+        <button id="startBtn" class="btn btn-primary btn-lg">Start ${EDITIONS[selectedEditionId].name}</button>
       </div>
     </div>
   `;
@@ -258,165 +224,216 @@ function renderHostLobby() {
   document.querySelectorAll(".edition-card").forEach((btn) => {
     btn.onclick = () => {
       selectedEditionId = btn.dataset.edition;
-      renderHostLobby();
+      renderSetup();
     };
   });
 
-  mountRoundTable(
-    document.getElementById("lobbyTableMount"),
-    lobbyPlayers.map(p => ({ name: p.name, isAlive: true })),
-    {
-      title: "Waiting Room",
-      hint: lobbyPlayers.length >= 2 ? "Drag any avatar to rearrange seats" : "Waiting for players to join...",
+  const renderSetupTable = () => {
+    const seats = draftNames.map((name, i) => ({ id: i, name: name.trim() || `Player ${i + 1}`, isAlive: true }));
+    mountRoundTable(document.getElementById("setupTableMount"), seats, {
+      title: "Seating Order",
+      hint: "Drag any player onto another to swap seats",
       onSwap: (a, b) => {
-        [lobbyPlayers[a], lobbyPlayers[b]] = [lobbyPlayers[b], lobbyPlayers[a]];
-        renderHostLobby();
+        [draftNames[a], draftNames[b]] = [draftNames[b], draftNames[a]];
+        renderSetup();
       }
-    }
-  );
+    });
+  };
 
-  const startBtn = document.getElementById("startGameBtn");
-  if (startBtn) {
-    startBtn.onclick = () => {
-      if (lobbyPlayers.length < 5) return;
-      const mode = localStorage.getItem("botc_mode") || "CODED";
-      state = createGame(lobbyPlayers.map(p => p.name), mode, selectedEditionId);
-      state.players.forEach((p, idx) => {
-        p.peerId = lobbyPlayers[idx].peerId;
-      });
-      nightQueue = getNightQueue(state);
-      nightIndex = 0;
-      lastNarration = `${state.editionName} begins. Night falls over the town—keep your eyes on your own phone.`;
-      pushNextNightTurn();
-      renderHostTV();
+  renderSetupTable();
+
+  document.getElementById("playerCount").oninput = (e) => {
+    const target = Number(e.target.value);
+    while (draftNames.length < target) draftNames.push(`Player ${draftNames.length + 1}`);
+    if (draftNames.length > target) draftNames = draftNames.slice(0, target);
+    document.getElementById("countPill").textContent = `${target} Players`;
+    renderSetup();
+  };
+
+  document.querySelectorAll("#nameInputs input").forEach((inp) => {
+    inp.oninput = (e) => {
+      draftNames[Number(e.target.dataset.seat)] = e.target.value;
+      renderSetupTable();
     };
-  }
+  });
+
+  document.getElementById("startBtn").onclick = () => {
+    const cleaned = draftNames.map((n, i) => n.trim() || `Player ${i + 1}`);
+    const mode = localStorage.getItem("botc_mode") || "CODED";
+    state = createGame(cleaned, mode, selectedEditionId);
+    nightQueue = getNightQueue(state);
+    nightIndex = 0;
+    nightStep = "CURTAIN";
+    save();
+    render();
+  };
 }
 
-function pushNextNightTurn() {
+/* =========================================================
+   NIGHT PHASE (Single Laptop — Name Curtain -> Role + Table)
+   ========================================================= */
+function renderNight() {
   if (nightIndex >= nightQueue.length) {
     state.phase = "DAY";
     state.dayNumber += 1;
     state.executedTodayId = null;
-    broadcast({ type: "PHASE", view: { type: "DAY", dayNumber: state.dayNumber } });
-    renderHostTV();
-    return;
+    save();
+    return renderDay();
   }
 
+  const player = nightQueue[nightIndex];
+  const nextPlayer = nightQueue[nightIndex + 1] || null;
   const ROLES = getEditionRoles(state);
-  const active = nightQueue[nightIndex];
-  const roleInfo = ROLES[active.perceivedRole];
+  const roleInfo = ROLES[player.perceivedRole];
+  const roleIcon = ROLE_ICONS[player.perceivedRole] || "❓";
 
-  state.players.forEach((p) => {
-    if (p.id === active.id) {
-      let infoText = null;
-      if (["washerwoman", "librarian", "investigator", "chef", "empath", "undertaker", "spy"].includes(p.perceivedRole)) {
-        infoText = getStartingInfo(state, p);
-      }
-      sendToPlayer(p.peerId, {
-        type: "PHASE",
-        view: {
-          type: "NIGHT_ACTION",
-          playerId: p.id,
-          roleName: roleInfo.name,
-          roleType: roleInfo.type,
-          roleTeam: roleInfo.team,
-          roleDesc: roleInfo.desc,
-          perceivedRole: p.perceivedRole,
-          infoText,
-          options: state.players.map(x => ({ id: x.id, name: x.name, isAlive: x.isAlive }))
-        }
-      });
-    } else {
-      sendToPlayer(p.peerId, {
-        type: "PHASE",
-        view: { type: "SLEEP", message: "Night phase in progress. Keep your screen private." }
-      });
-    }
-  });
-}
-
-async function processNightAction(playerId, payload) {
-  const player = state.players.find(p => p.id === playerId);
-  if (!player) return;
-
-  if (player.perceivedRole === "poisoner" && payload.targetId != null) {
-    state.players.forEach(p => (p.isPoisoned = false));
-    state.players.find(p => p.id === payload.targetId).isPoisoned = true;
-  } else if (player.perceivedRole === "monk" && payload.targetId != null) {
-    state.players.forEach(p => (p.isProtected = false));
-    state.players.find(p => p.id === payload.targetId).isProtected = true;
-  } else if (player.perceivedRole === "butler" && payload.targetId != null) {
-    player.butlerMasterId = payload.targetId;
-  } else if (player.perceivedRole === "fortuneteller" && payload.ftA != null && payload.ftB != null) {
-    const a = state.players.find(p => p.id === payload.ftA);
-    const b = state.players.find(p => p.id === payload.ftB);
-    const res = resolveFortuneTeller(player, a, b);
-    sendToPlayer(player.peerId, { type: "FT_RESULT", result: res });
-    if (!payload.done) return;
-  } else if (player.perceivedRole === "imp" && payload.targetId != null) {
-    const msg = resolveImpKill(state, payload.targetId);
-    lastNarration = (await generateNarration(state, msg)) || msg;
-  }
-
-  nightIndex++;
-  if (checkEndConditions(state)) {
-    broadcastGameOver();
-    renderHostTV();
-  } else {
-    pushNextNightTurn();
-    renderHostTV();
-  }
-}
-
-function broadcastGameOver() {
-  const ROLES = getEditionRoles(state);
-  state.players.forEach((p) => {
-    sendToPlayer(p.peerId, {
-      type: "PHASE",
-      view: {
-        type: "GAME_OVER",
-        winner: state.winner,
-        trueRole: ROLES[p.trueRole].name
-      }
-    });
-  });
-}
-
-function renderHostTV() {
-  const ROLES = getEditionRoles(state);
-  if (state.winner) {
-    phaseBadge.textContent = `${state.winner} Wins`;
+  // Step 1: TV / Privacy Curtain (ONLY shows the player's name)
+  if (nightStep === "CURTAIN") {
     app.innerHTML = `
-      <div class="card">
-        <h2 style="text-align:center;">Game Over — ${state.winner} Wins!</h2>
-        <div class="town-grid">
-          ${state.players.map(p => `
-            <div class="player-tile ${p.isAlive ? "" : "dead"}">
-              <div class="player-name">${p.isAlive ? p.name : "👻 " + p.name}</div>
-              <span class="role-tag ${p.team}">${ROLES[p.trueRole].name}</span>
-              <div class="player-meta">${p.trueRole === "drunk" ? `(Thought: ${ROLES[p.perceivedRole].name})` : ""}</div>
-            </div>
-          `).join("")}
+      <div class="curtain">
+        <div class="curtain-eyebrow">${state.phase === "NIGHT_1" ? "Night 1" : `Night ${state.dayNumber}`}</div>
+        <h2 class="curtain-name">${player.name}</h2>
+        <p class="curtain-sub">
+          Come up to the laptop. Before clicking reveal, verify that <strong>everyone else has their eyes closed</strong>.
+        </p>
+        <div class="btn-row" style="justify-content:center; margin-top:28px;">
+          <button id="revealBtn" class="btn btn-gold btn-lg">I am ${player.name} — Reveal My Role</button>
         </div>
       </div>
     `;
+    document.getElementById("revealBtn").onclick = () => {
+      nightStep = "ACTIVE";
+      renderNight();
+    };
     return;
   }
 
-  const isNight = state.phase !== "DAY";
-  phaseBadge.textContent = isNight ? `Night ${state.dayNumber || 1}` : `Day ${state.dayNumber}`;
-  const alive = state.players.filter(p => p.isAlive);
+  // Step 2: Role + Ability immediately shown alongside the live seating chart
+  const others = state.players.filter(p => p.id !== player.id);
+  let actionHtml = "";
 
+  if (["washerwoman", "librarian", "investigator", "chef", "empath", "undertaker", "spy"].includes(player.perceivedRole)) {
+    actionHtml = `<div class="narrator-box">${getStartingInfo(state, player)}</div>`;
+  } else if (player.perceivedRole === "poisoner") {
+    actionHtml = `
+      <div class="field">
+        <label>Choose a player to poison tonight & tomorrow:</label>
+        <select id="actionTarget">${others.map(p => `<option value="${p.id}">${p.name} (Seat ${p.seat + 1})</option>`).join("")}</select>
+      </div>`;
+  } else if (player.perceivedRole === "monk") {
+    actionHtml = `
+      <div class="field">
+        <label>Choose a player to protect from the Demon:</label>
+        <select id="actionTarget">${others.filter(p => p.isAlive).map(p => `<option value="${p.id}">${p.name} (Seat ${p.seat + 1})</option>`).join("")}</select>
+      </div>`;
+  } else if (player.perceivedRole === "fortuneteller") {
+    actionHtml = `
+      <div class="grid-2">
+        <div class="field"><label>First player:</label><select id="ftA">${state.players.map(p => `<option value="${p.id}">${p.name}</option>`).join("")}</select></div>
+        <div class="field"><label>Second player:</label><select id="ftB">${state.players.map((p, i) => `<option value="${p.id}" ${i === 1 ? "selected" : ""}>${p.name}</option>`).join("")}</select></div>
+      </div>
+      <div id="ftResult"></div>
+      <button id="ftCheckBtn" class="btn btn-gold" style="width:100%; margin-bottom:10px;">Check Fortune</button>`;
+  } else if (player.perceivedRole === "imp") {
+    actionHtml = `
+      <div class="field">
+        <label>Choose a player to kill tonight:</label>
+        <select id="actionTarget">${state.players.filter(p => p.isAlive).map(p => `<option value="${p.id}">${p.name} (Seat ${p.seat + 1})</option>`).join("")}</select>
+      </div>`;
+  } else if (player.perceivedRole === "butler") {
+    actionHtml = `
+      <div class="field">
+        <label>Choose your master for tomorrow:</label>
+        <select id="actionTarget">${others.filter(p => p.isAlive).map(p => `<option value="${p.id}">${p.name} (Seat ${p.seat + 1})</option>`).join("")}</select>
+      </div>`;
+  }
+
+  const nextPrompt = nextPlayer
+    ? `Next: Tap <strong>${nextPlayer.name}</strong>, then go sit down &amp; close your eyes.`
+    : `You are the last player! Click below, then go sit down &amp; wake the town.`;
+
+  app.innerHTML = `
+    <div class="split-layout">
+      <div class="card">
+        <div class="role-hero ${roleInfo.team}">
+          <div class="role-icon-circle">${roleIcon}</div>
+          <div>
+            <span class="role-tag ${roleInfo.team}">${roleInfo.type}</span>
+            <h2 style="margin:6px 0 4px;">${roleInfo.name}</h2>
+            <div class="player-meta">${player.name} — Seat ${player.seat + 1}</div>
+          </div>
+        </div>
+        <p class="player-meta" style="font-size:0.95rem; line-height:1.5;">${roleInfo.desc}</p>
+        ${actionHtml}
+        <div class="narrator-box" style="margin-top:16px;">${nextPrompt}</div>
+        <div class="btn-row">
+          <button id="doneNightBtn" class="btn btn-primary btn-lg" style="width:100%;">
+            ${nextPlayer ? `Hide Role & Call ${nextPlayer.name}` : "Finish Night & Start Day"}
+          </button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-bottom:4px;">Seating Chart Reference</h3>
+        <p class="player-meta" style="margin-top:0;">Your seat is highlighted with a gold star (★).</p>
+        <div id="nightTableMount"></div>
+      </div>
+    </div>
+  `;
+
+  mountRoundTable(document.getElementById("nightTableMount"), state.players, {
+    title: "Table Map",
+    hint: `You are ★ ${player.name}`,
+    highlightId: player.id
+  });
+
+  if (player.perceivedRole === "fortuneteller") {
+    document.getElementById("ftCheckBtn").onclick = () => {
+      const a = state.players.find(p => p.id === Number(document.getElementById("ftA").value));
+      const b = state.players.find(p => p.id === Number(document.getElementById("ftB").value));
+      document.getElementById("ftResult").innerHTML = `<div class="narrator-box">${resolveFortuneTeller(player, a, b)}</div>`;
+    };
+  }
+
+  document.getElementById("doneNightBtn").onclick = async () => {
+    const sel = document.getElementById("actionTarget");
+    if (sel) {
+      const tid = Number(sel.value);
+      if (player.perceivedRole === "poisoner") {
+        state.players.forEach(p => (p.isPoisoned = false));
+        state.players.find(p => p.id === tid).isPoisoned = true;
+      } else if (player.perceivedRole === "monk") {
+        state.players.forEach(p => (p.isProtected = false));
+        state.players.find(p => p.id === tid).isProtected = true;
+      } else if (player.perceivedRole === "butler") {
+        player.butlerMasterId = tid;
+      } else if (player.perceivedRole === "imp") {
+        const msg = resolveImpKill(state, tid);
+        lastNarration = (await generateNarration(state, msg)) || msg;
+      }
+    }
+    nightIndex++;
+    nightStep = "CURTAIN";
+    checkEndConditions(state);
+    save();
+    render();
+  };
+}
+
+/* =========================================================
+   DAY PHASE (Public TV View)
+   ========================================================= */
+function renderDay() {
+  const alive = state.players.filter(p => p.isAlive);
   app.innerHTML = `
     <div class="card">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-        <h2 style="margin:0;">${state.editionName} — ${isNight ? `Night ${state.dayNumber || 1}` : `Day ${state.dayNumber}`}</h2>
+        <h2 style="margin:0;">${state.editionName} — Day ${state.dayNumber}</h2>
         <span class="badge">${alive.length} Alive / ${state.players.length - alive.length} Dead</span>
       </div>
       ${lastNarration ? `<div class="narrator-box">${lastNarration}</div>` : ""}
 
-      <div id="tvTableMount"></div>
+      <div id="dayTableMount"></div>
 
       <div class="timer-bar">
         <span class="player-meta">Voting Timer</span>
@@ -425,30 +442,29 @@ function renderHostTV() {
         <button id="timerResetBtn" class="btn btn-ghost">Reset (2:00)</button>
       </div>
 
-      ${!isNight ? `
-        <div class="grid-2" style="margin-top:16px;">
-          <div class="field" style="margin-bottom:0;">
-            <label>Execute a player today:</label>
-            <select id="execTarget">
-              <option value="">— No execution —</option>
-              ${alive.map(p => `<option value="${p.id}">${p.name}</option>`).join("")}
-            </select>
-          </div>
-          <div class="btn-row" style="align-items:flex-end; margin-top:0;">
-            <button id="execBtn" class="btn btn-primary">Execute & Start Night</button>
-          </div>
+      <div class="grid-2" style="margin-top:16px;">
+        <div class="field" style="margin-bottom:0;">
+          <label>Execute a player today:</label>
+          <select id="execTarget">
+            <option value="">— No execution —</option>
+            ${alive.map(p => `<option value="${p.id}">${p.name}</option>`).join("")}
+          </select>
         </div>
-      ` : `<p class="player-meta" style="text-align:center; margin-top:14px;">Waiting on players' private phone decisions...</p>`}
+        <div class="btn-row" style="align-items:flex-end; margin-top:0;">
+          <button id="execBtn" class="btn btn-primary" style="width:100%;">Execute & Go to Night</button>
+        </div>
+      </div>
     </div>
   `;
 
-  mountRoundTable(document.getElementById("tvTableMount"), state.players, {
-    title: isNight ? "Night" : `Day ${state.dayNumber}`,
-    hint: "Drag to swap seats",
+  mountRoundTable(document.getElementById("dayTableMount"), state.players, {
+    title: `Day ${state.dayNumber}`,
+    hint: "Drag to swap seats if anyone moved",
     onSwap: (a, b) => {
       [state.players[a], state.players[b]] = [state.players[b], state.players[a]];
       state.players.forEach((p, i) => (p.seat = i));
-      renderHostTV();
+      save();
+      renderDay();
     }
   });
 
@@ -471,187 +487,64 @@ function renderHostTV() {
         }
       }, 1000);
     }
-    renderHostTV();
+    renderDay();
   };
 
   document.getElementById("timerResetBtn").onclick = () => {
     clearInterval(timerInterval);
     timerRunning = false;
     timerSeconds = 120;
-    renderHostTV();
+    renderDay();
   };
 
-  const execBtn = document.getElementById("execBtn");
-  if (execBtn) {
-    execBtn.onclick = async () => {
-      const val = document.getElementById("execTarget").value;
-      if (val !== "") {
-        executePlayer(state, Number(val));
-        const p = state.players.find(x => x.id === Number(val));
-        lastNarration = (await generateNarration(state, `${p.name} was executed.`)) || `${p.name} was executed.`;
-      } else {
-        lastNarration = (await generateNarration(state, "The town chose not to execute anyone.")) || "No one was executed today.";
-      }
-      if (state.winner) {
-        broadcastGameOver();
-      } else {
-        state.phase = "NIGHT_OTHER";
-        state.players.forEach(p => (p.isProtected = false));
-        nightQueue = getNightQueue(state);
-        nightIndex = 0;
-        pushNextNightTurn();
-      }
-      renderHostTV();
-    };
-  }
+  document.getElementById("execBtn").onclick = async () => {
+    const val = document.getElementById("execTarget").value;
+    if (val !== "") {
+      executePlayer(state, Number(val));
+      const p = state.players.find(x => x.id === Number(val));
+      lastNarration = (await generateNarration(state, `${p.name} was executed.`)) || `${p.name} was executed.`;
+    } else {
+      lastNarration = (await generateNarration(state, "The town chose not to execute anyone.")) || "No one was executed today.";
+    }
+    if (!state.winner) {
+      state.phase = "NIGHT_OTHER";
+      state.players.forEach(p => (p.isProtected = false));
+      nightQueue = getNightQueue(state);
+      nightIndex = 0;
+      nightStep = "CURTAIN";
+    }
+    save();
+    render();
+  };
 }
 
-function renderJoinForm() {
-  phaseBadge.textContent = "Join";
+function renderGameOver() {
+  const ROLES = getEditionRoles(state);
   app.innerHTML = `
-    <div class="card phone-card">
-      <h2>Join Game</h2>
-      <div class="field">
-        <label for="codeInput">4-Letter Room Code (from TV)</label>
-        <input id="codeInput" type="text" maxlength="4" placeholder="ABCD" style="text-transform:uppercase; letter-spacing:0.15em; font-weight:700;" />
+    <div class="card">
+      <h2 style="text-align:center;">Game Over — ${state.winner} Wins!</h2>
+      <div class="town-grid">
+        ${state.players.map(p => `
+          <div class="player-tile ${p.isAlive ? "" : "dead"}">
+            <div class="player-name">${ROLE_ICONS[p.trueRole] || ""} ${p.isAlive ? p.name : "👻 " + p.name}</div>
+            <span class="role-tag ${p.team}">${ROLES[p.trueRole].name}</span>
+            <div class="player-meta">${p.trueRole === "drunk" ? `(Thought: ${ROLES[p.perceivedRole].name})` : ""}</div>
+          </div>
+        `).join("")}
       </div>
-      <div class="field">
-        <label for="nameInput">Your Name</label>
-        <input id="nameInput" type="text" maxlength="18" placeholder="Your name" />
-      </div>
-      <div class="btn-row">
-        <button id="connectBtn" class="btn btn-primary" style="width:100%;">Connect to Table</button>
+      <div class="btn-row" style="justify-content:center; margin-top:20px;">
+        <button id="playAgainBtn" class="btn btn-primary btn-lg">Play Again</button>
       </div>
     </div>
   `;
-
-  document.getElementById("connectBtn").onclick = () => {
-    const code = document.getElementById("codeInput").value.trim().toUpperCase();
-    myName = document.getElementById("nameInput").value.trim();
-    if (code.length !== 4 || !myName) {
-      alert("Enter the 4-letter room code and your name.");
-      return;
-    }
-    roleMode = "PLAYER";
-    peer = new Peer();
-    peer.on("open", () => {
-      hostConn = peer.connect(PEER_PREFIX + code);
-      hostConn.on("open", () => {
-        hostConn.send({ type: "JOIN", name: myName });
-      });
-      hostConn.on("data", (msg) => {
-        if (msg.type === "JOINED") {
-          myView = { type: "WAITING", message: `Joined room ${code} as ${myName}. Look at the TV to see your seat.` };
-          renderPhoneView();
-        } else if (msg.type === "PHASE") {
-          myView = msg.view;
-          renderPhoneView();
-        } else if (msg.type === "FT_RESULT") {
-          const box = document.getElementById("ftResultBox");
-          if (box) box.innerHTML = `<div class="narrator-box">${msg.result}</div>`;
-        } else if (msg.type === "ERROR") {
-          alert(msg.message);
-        }
-      });
-    });
+  document.getElementById("playAgainBtn").onclick = () => {
+    state = null;
+    localStorage.removeItem(STORAGE_KEY);
+    render();
   };
 }
 
-function renderPhoneView() {
-  phaseBadge.textContent = myName || "Phone";
-
-  if (myView.type === "WAITING" || myView.type === "SLEEP") {
-    app.innerHTML = `
-      <div class="card phone-card curtain">
-        <h2>${myView.type === "SLEEP" ? "Eyes Closed / Wait" : "Connected"}</h2>
-        <p class="player-meta">${myView.message}</p>
-      </div>
-    `;
-    return;
-  }
-
-  if (myView.type === "DAY") {
-    app.innerHTML = `
-      <div class="card phone-card" style="text-align:center;">
-        <h2>Day ${myView.dayNumber}</h2>
-        <p class="player-meta">Watch the TV for the seating chart, ghost markers, and voting timer.</p>
-      </div>
-    `;
-    return;
-  }
-
-  if (myView.type === "GAME_OVER") {
-    app.innerHTML = `
-      <div class="card phone-card" style="text-align:center;">
-        <h2>Game Over — ${myView.winner} Wins!</h2>
-        <p class="player-meta">Your true role was: <strong>${myView.trueRole}</strong></p>
-      </div>
-    `;
-    return;
-  }
-
-  const v = myView;
-  const others = v.options.filter(o => o.id !== v.playerId);
-  let controls = "";
-
-  if (v.infoText) {
-    controls = `<div class="narrator-box">${v.infoText}</div>`;
-  } else if (v.perceivedRole === "poisoner") {
-    controls = `<div class="field"><label>Poison tonight & tomorrow:</label><select id="phoneTarget">${others.map(o => `<option value="${o.id}">${o.name}</option>`).join("")}</select></div>`;
-  } else if (v.perceivedRole === "monk") {
-    controls = `<div class="field"><label>Protect tonight:</label><select id="phoneTarget">${others.filter(o => o.isAlive).map(o => `<option value="${o.id}">${o.name}</option>`).join("")}</select></div>`;
-  } else if (v.perceivedRole === "imp") {
-    controls = `<div class="field"><label>Kill tonight:</label><select id="phoneTarget">${v.options.filter(o => o.isAlive).map(o => `<option value="${o.id}">${o.name}</option>`).join("")}</select></div>`;
-  } else if (v.perceivedRole === "butler") {
-    controls = `<div class="field"><label>Choose master for tomorrow:</label><select id="phoneTarget">${others.filter(o => o.isAlive).map(o => `<option value="${o.id}">${o.name}</option>`).join("")}</select></div>`;
-  } else if (v.perceivedRole === "fortuneteller") {
-    controls = `
-      <div class="field"><label>Player 1:</label><select id="ftA">${v.options.map(o => `<option value="${o.id}">${o.name}</option>`).join("")}</select></div>
-      <div class="field"><label>Player 2:</label><select id="ftB">${v.options.map((o, i) => `<option value="${o.id}" ${i === 1 ? "selected" : ""}>${o.name}</option>`).join("")}</select></div>
-      <div id="ftResultBox"></div>
-      <button id="ftCheckBtn" class="btn btn-gold" style="width:100%;">Check Fortune</button>`;
-  }
-
-  app.innerHTML = `
-    <div class="card phone-card">
-      <span class="role-tag ${v.roleTeam}">${v.roleType}</span>
-      <h2 style="margin-top:8px;">${v.roleName}</h2>
-      <p class="player-meta">${v.roleDesc}</p>
-      ${controls}
-      <div class="btn-row">
-        <button id="phoneDoneBtn" class="btn btn-primary" style="width:100%;">Submit & Sleep</button>
-      </div>
-    </div>
-  `;
-
-  if (v.perceivedRole === "fortuneteller") {
-    document.getElementById("ftCheckBtn").onclick = () => {
-      hostConn.send({
-        type: "NIGHT_ACTION",
-        playerId: v.playerId,
-        payload: {
-          ftA: Number(document.getElementById("ftA").value),
-          ftB: Number(document.getElementById("ftB").value),
-          done: false
-        }
-      });
-    };
-  }
-
-  document.getElementById("phoneDoneBtn").onclick = () => {
-    const sel = document.getElementById("phoneTarget");
-    const payload = sel ? { targetId: Number(sel.value) } : { done: true };
-    if (v.perceivedRole === "fortuneteller") {
-      payload.ftA = Number(document.getElementById("ftA").value);
-      payload.ftB = Number(document.getElementById("ftB").value);
-      payload.done = true;
-    }
-    hostConn.send({ type: "NIGHT_ACTION", playerId: v.playerId, payload });
-    myView = { type: "SLEEP", message: "Decision sent. Keep your phone screen down." };
-    renderPhoneView();
-  };
-}
-
+// Settings & Reset
 const modal = document.getElementById("settingsModal");
 const modeSelect = document.getElementById("narratorMode");
 const keyInput = document.getElementById("geminiApiKey");
@@ -666,16 +559,16 @@ document.getElementById("saveSettingsBtn").onclick = () => {
   localStorage.setItem("botc_mode", modeSelect.value);
   localStorage.setItem("botc_gemini_key", keyInput.value.trim());
   if (state) state.mode = modeSelect.value;
+  save();
   modal.classList.add("hidden");
 };
 document.getElementById("resetBtn").onclick = () => {
-  if (confirm("Reset and return to main menu?")) {
+  if (confirm("Reset current game?")) {
     clearInterval(timerInterval);
-    if (peer) peer.destroy();
     state = null;
-    lobbyPlayers = [];
-    renderMenu();
+    localStorage.removeItem(STORAGE_KEY);
+    render();
   }
 };
 
-renderMenu();
+render();
