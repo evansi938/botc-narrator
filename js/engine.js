@@ -49,7 +49,8 @@ export function createGame(names, mode = "CODED", editionId = "tb") {
       isProtected: false,
       isRedHerring: false,
       hasUsedAbility: false,
-      butlerMasterId: null
+      butlerMasterId: null,
+      justBecameImp: false
     };
   });
 
@@ -58,6 +59,17 @@ export function createGame(names, mode = "CODED", editionId = "tb") {
     if (goodPlayers.length) pick(goodPlayers).isRedHerring = true;
   }
 
+  // Generate unused Good roles as bluffs/cover: enough for the Demon + every Minion (at least 3)
+  const inPlayOrPerceived = new Set([
+    ...players.map(p => p.trueRole),
+    ...players.map(p => p.perceivedRole)
+  ]);
+  const unusedGoodRoles = shuffle(
+    Object.keys(ROLES).filter(k => ROLES[k].team === "good" && !inPlayOrPerceived.has(k))
+  );
+  const bluffCount = Math.max(3, 1 + minions.length);
+  const demonBluffs = unusedGoodRoles.slice(0, bluffCount);
+
   return {
     editionId,
     editionName: edition.name,
@@ -65,6 +77,7 @@ export function createGame(names, mode = "CODED", editionId = "tb") {
     dayNumber: 0,
     mode,
     players,
+    demonBluffs,
     executedTodayId: null,
     nightDeathId: null,
     winner: null,
@@ -205,6 +218,7 @@ export function resolveImpKill(state, targetId) {
       const heir = pick(livingMinions);
       heir.trueRole = "imp";
       heir.perceivedRole = "imp";
+      heir.justBecameImp = true;
       state.log.push(`Night ${state.dayNumber}: ${target.name} died; a Minion inherited the Imp.`);
       return `${target.name} was found dead at dawn.`;
     }
@@ -239,6 +253,7 @@ export function executePlayer(state, targetId) {
     if (sw && aliveCount >= 4) {
       sw.trueRole = "imp";
       sw.perceivedRole = "imp";
+      sw.justBecameImp = true;
       state.log.push("Scarlet Woman secretly became the new Imp.");
     } else {
       state.winner = "Good";

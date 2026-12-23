@@ -491,3 +491,53 @@ input[type="text"], input[type="password"], select {
 .modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
 .modal-footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 12px; }
 .hidden { display: none; }
+
+/* Spy Grimoire View on the Round Table */
+.seat-node.grimoire-seat {
+  width: 96px;
+}
+
+.grimoire-role {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--surface-3);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  white-space: nowrap;
+  max-width: 108px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.grimoire-role.good {
+  border-color: rgba(90, 166, 255, 0.55);
+  color: var(--good);
+}
+
+.grimoire-role.evil {
+  border-color: rgba(240, 96, 114, 0.6);
+  color: var(--evil);
+}
+
+.grimoire-effects {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 3px;
+  max-width: 112px;
+}
+
+.effect-pill {
+  font-size: 0.6rem;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.effect-pill.poisoned { background: rgba(168, 85, 247, 0.25); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.5); }
+.effect-pill.drunk    { background: rgba(224, 174, 78, 0.22); color: var(--gold); border: 1px solid rgba(224, 174, 78, 0.5); }
+.effect-pill.protected{ background: rgba(90, 166, 255, 0.22); color: var(--good); border: 1px solid rgba(90, 166, 255, 0.5); }
+.effect-pill.herring  { background: rgba(240, 96, 114, 0.22); color: var(--evil); border: 1px solid rgba(240, 96, 114, 0.5); }

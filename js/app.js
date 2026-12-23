@@ -11,7 +11,7 @@ import {
 } from "./engine.js";
 import { generateNarration } from "./ai.js";
 
-const STORAGE_KEY = "botc_single_laptop_v3";
+const STORAGE_KEY = "botc_single_laptop_v4";
 
 const ROLE_ICONS = {
   washerwoman: "🧺", librarian: "📚", investigator: "🔍", chef: "👨‍🍳",
@@ -118,19 +118,36 @@ if (state) {
   nightQueue = buildNightQueue();
 }
 
+function renderBluffsBox(title = "Cover Roles (Not In Play)") {
+  const ROLES = getEditionRoles(state);
+  const bluffs = state.demonBluffs || [];
+  if (!bluffs.length) return "";
+  return `
+    <div class="action-callout">
+      <div class="action-callout-title">${title}</div>
+      <p>These Good roles are <strong>not in play</strong>. Use them as cover stories so you don't accidentally double-claim a real Townsfolk or Outsider:</p>
+      <div class="bluff-list">
+        ${bluffs.map(k => `<span class="bluff-chip">${ROLE_ICONS[k] || "🎭"} ${ROLES[k]?.name || k}</span>`).join("")}
+      </div>
+    </div>
+  `;
+}
+
 function mountRoundTable(container, seatList, {
   title,
   hint,
   highlightId = null,
   picked = [],
+  showGrimoire = false,
   onSwap = null,
   onSelect = null
 }) {
   const count = seatList.length;
-  const radiusPct = 39;
+  const radiusPct = showGrimoire ? 41 : 39;
+  const ROLES = state ? getEditionRoles(state) : null;
 
   container.innerHTML = `
-    <div class="table-stage" id="tableStage">
+    <div class="table-stage" id="tableStage" style="${showGrimoire ? "width:min(100%, 540px);" : ""}">
       <div class="table-ring"></div>
       <div class="round-table">
         <div class="table-title">${title}</div>
@@ -144,13 +161,33 @@ function mountRoundTable(container, seatList, {
         const isYou = highlightId !== null && p.id === highlightId;
         const isPicked = picked.includes(p.id);
         const modeClass = onSelect ? "selectable" : (onSwap ? "" : "readonly");
+
+        let grimoireHtml = "";
+        if (showGrimoire && ROLES && p.trueRole) {
+          const rInfo = ROLES[p.trueRole];
+          const rIcon = ROLE_ICONS[p.trueRole] || "";
+          const effects = [];
+          if (p.isPoisoned) effects.push(`<span class="effect-pill poisoned">Poisoned</span>`);
+          if (p.trueRole === "drunk") effects.push(`<span class="effect-pill drunk">Drunk</span>`);
+          if (p.isProtected) effects.push(`<span class="effect-pill protected">Protected</span>`);
+          if (p.isRedHerring) effects.push(`<span class="effect-pill herring">Red Herring</span>`);
+
+          grimoireHtml = `
+            <div class="grimoire-role ${rInfo.team}" title="${rInfo.name}">
+              ${rIcon} ${rInfo.name}
+            </div>
+            ${effects.length ? `<div class="grimoire-effects">${effects.join("")}</div>` : ""}
+          `;
+        }
+
         return `
-          <div class="seat-node ${isDead ? "dead" : ""} ${isYou ? "is-you" : ""} ${isPicked ? "picked" : ""} ${modeClass}" data-index="${i}" data-id="${p.id}" style="left:${left}%; top:${top}%;">
+          <div class="seat-node ${isDead ? "dead" : ""} ${isYou ? "is-you" : ""} ${isPicked ? "picked" : ""} ${showGrimoire ? "grimoire-seat" : ""} ${modeClass}" data-index="${i}" data-id="${p.id}" style="left:${left}%; top:${top}%;">
             <div class="seat-avatar">
               ${isDead ? "👻" : initials(p.name)}
               <span class="seat-number">${i + 1}</span>
             </div>
             <div class="seat-label" title="${p.name}">${isYou ? "★ " : ""}${p.name}</div>
+            ${grimoireHtml}
           </div>
         `;
       }).join("")}
@@ -414,11 +451,12 @@ function renderNight() {
   }
 
   const role = player.perceivedRole;
-  // IMPORTANT: Imp does NOT kill on Night 1!
+  const isDemon = roleInfo.type === "demon";
+  const isMinion = roleInfo.type === "minion";
   const impNightOne = role === "imp" && isN1;
   const isPairRole = ["washerwoman", "librarian", "investigator", "fortuneteller"].includes(role);
   const isSingleTargetRole = ["poisoner", "monk", "butler"].includes(role) || (role === "imp" && !isN1);
-  const isAutoInfoRole = ["chef", "empath", "undertaker", "spy"].includes(role);
+  const isAutoInfoRole = ["chef", "empath", "undertaker"].includes(role);
 
   let controlsHtml = "";
   let tableHint = `You are ★ ${player.name}`;
@@ -437,8 +475,9 @@ function renderNight() {
     controlsHtml = `
       <div class="action-callout">
         <div class="action-callout-title">Night 1 — No Kill Tonight</div>
-        <p>The Imp <strong>does not kill on the first night</strong>. Use this turn to memorize your role. Starting Night 2, you will pick a player each night to kill (if you ever pick yourself, a living Minion loses their ability and becomes the new Imp).</p>
+        <p>The Imp <strong>does not kill on the first night</strong>. Starting Night 2, you will pick a player each night to kill (if you ever pick yourself, a living Minion loses their ability and becomes the new Imp).</p>
       </div>
+      ${renderBluffsBox("Evil Team Cover Roles (Bluffs)")}
     `;
   } else if (isPairRole) {
     tableHint = pickedIds.length < 2
@@ -506,6 +545,16 @@ function renderNight() {
       <div class="narrator-box" style="margin:6px 0;">
         Selected target: <strong>${pickedName}</strong>
       </div>
+      ${(isN1 && isMinion) ? renderBluffsBox("Evil Team Cover Roles (Bluffs)") : ""}
+    `;
+  } else if (role === "spy") {
+    tableHint = "Grimoire — Roles & Effects Visible";
+    controlsHtml = `
+      <div class="action-callout">
+        <div class="action-callout-title">Your Grimoire View</div>
+        <p>Every player's <strong>true role</strong> and active effects (<strong>Drunk</strong>, <strong>Poisoned</strong>, <strong>Protected</strong>, <strong>Red Herring</strong>) are shown directly under their seat on the table map.</p>
+      </div>
+      ${isN1 ? renderBluffsBox("Evil Team Cover Roles (Bluffs)") : ""}
     `;
   } else if (isAutoInfoRole) {
     controlsHtml = `
@@ -520,6 +569,7 @@ function renderNight() {
         <div class="action-callout-title">No Choice Needed Tonight</div>
         <p>Memorize your role and keep it secret. You're all set to pass the turn.</p>
       </div>
+      ${(isN1 && (isDemon || isMinion)) ? renderBluffsBox("Evil Team Cover Roles (Bluffs)") : ""}
     `;
   }
 
@@ -554,18 +604,21 @@ function renderNight() {
       </div>
 
       <div class="card">
-        <h3 style="margin-bottom:4px;">Seating Chart</h3>
-        <p class="player-meta" style="margin-top:0;">Your seat is marked with ★. Click seats directly when choosing targets.</p>
+        <h3 style="margin-bottom:4px;">${role === "spy" ? "Grimoire" : "Seating Chart"}</h3>
+        <p class="player-meta" style="margin-top:0;">
+          ${role === "spy" ? "Roles and status effects appear beneath each seat." : "Your seat is marked with ★. Click seats directly when choosing targets."}
+        </p>
         <div id="nightTableMount"></div>
       </div>
     </div>
   `;
 
   mountRoundTable(document.getElementById("nightTableMount"), state.players, {
-    title: "Table Map",
+    title: role === "spy" ? "Grimoire" : "Table Map",
     hint: tableHint,
     highlightId: player.id,
     picked: pickedIds,
+    showGrimoire: role === "spy",
     onSelect: onSelectHandler
   });
 
@@ -599,7 +652,6 @@ function renderNight() {
       } else if (role === "imp" && !isN1) {
         const prevImps = state.players.filter(p => p.trueRole === "imp").map(p => p.id);
         const msg = resolveImpKill(state, tid);
-        // Flag any newly promoted Minion so they see a clear banner next night
         state.players.forEach(p => {
           if (p.isAlive && p.trueRole === "imp" && !prevImps.includes(p.id)) {
             p.justBecameImp = true;
@@ -742,7 +794,6 @@ function renderGameOver() {
   };
 }
 
-// Settings & Reset
 const modal = document.getElementById("settingsModal");
 const modeSelect = document.getElementById("narratorMode");
 const keyInput = document.getElementById("geminiApiKey");
